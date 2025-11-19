@@ -1,66 +1,63 @@
-# ============================== INSTALL & LOAD LIBRARIES ==============================
-tryCatch(
-  {
-    path <- find.package("tidyverse")
-    message(paste("Package 'tidyverse' is installed at:", path))
-  },
-  error = function(e) {
-    message("Package 'tidyverse' is not installed.")
-  }
-)
+# ==============================
+# --- Step 1: SETUP
+# ==============================
 
+# Install and load required libraries
 if(!require(tidyverse)) install.packages("tidyverse")
+if(!require(corrplot)) install.packages("corrplot")
+if(!require(knitr)) install.packages("knitr") 
+if(!require(caret)) install.packages("caret")
+if(!require(xgboost)) install.packages("xgboost")
+if(!require(rBayesianOptimization)) install.packages("rBayesianOptimization", dependencies = TRUE)
+if(!require(pROC)) install.packages("pROC")
 library(tidyverse)
+library(corrplot)
+library(knitr)
+library(rBayesianOptimization)
+library(xgboost)
+library(caret)
+library(pROC)
 
-# 1. Read the dataset
-# The argument strip.white = TRUE is used to automatically remove any extra spaces 
-# before or after the values in each cell when reading the CSV file. 
-# This ensures that data such as "   ? " or "?  " will be read correctly as "?" before na.strings is executed
-df <- read.csv("../data/add.csv", header = FALSE, strip.white = TRUE, na.strings = "?")
-cat("Original dataset size:", dim(df), "\n")
+# ==============================
+# --- Step 2: DATA LOADING & PREP
+# ==============================
 
+# 1. Load the dataset
+rm(list = ls()) # Clear environment
+df <- read.csv("./data/add.csv", header = FALSE, strip.white = TRUE, na.strings = "?")
 
-# 2. Preview a few rows and check number of columns
-df[1:15, 1:6]
-# 3. Remove index column 
-df <- df[, -1] 
+# 2. Preview 
+# df[1:15, 1:6]
 
-# 4.Remove index row 
+# 3. Remove index column and header row
+df <- df[, -1]
 df <- df[-1, ]
 
-
-# 5. TEMPORARILY ASSIGN COLUMN NAMES
-# Assign names to the first 1558 columns as feature_1 ... feature_1558, and the last column as 'class'.
+# 4. Assign column names
 colnames(df) <- c(paste0("feature_", 1:(ncol(df)-1)), "class")
-cat("Temporary names have been assigned to the columns: feature_1 ... feature_", ncol(df)-1, " and class\n")
 
-# ssign names to the rows as sample_1 ... sample_3279
+# 5. Assign row names
 rownames(df) <- paste0("sample_", 1:nrow(df))
-cat("Temporary names have been assigned to the rows: sample_1 ... sample_", nrow(df), "\n")
 
-# 6. Check result
-# Quick inspection
-cat("Original dataset size:", dim(df), "\n")
-df[133, 4]
-df[1,1]
-df[2,3]
-df[1:11, 1:6] 
+# ==============================
+# --- Step 3: DATA CLEANING
+# ==============================
 
+# -------- 3a. Find NA values --------
 
-#CLEAN DATA
-# -------- Count columns containing '?' --------
-
-# Identify columns that contain '?'
+# Find columns that have NA values
 na_counts <- colSums(is.na(df))
-na_counts <- na_counts[na_counts > 0]  # Only keep columns that actually contain NA
+na_counts <- na_counts[na_counts > 0]
 
+# Print the NA counts 
 cat("Columns containing NA values and their counts:\n")
 print(na_counts)
 cat("Total number of columns containing NA values:", length(na_counts), "\n")
 
 
-# ============================= CONDITIONAL MEAN IMPUTATION ==============================
-# 1. Convert first 3 features to numeric
+# -------- 3b. Conditional Mean Imputation --------
+
+# Fix data types for f1-f3 (R read them as text due to '?')
 df <- df %>%
   mutate(
     feature_1 = as.numeric(feature_1),
@@ -68,8 +65,7 @@ df <- df %>%
     feature_3 = as.numeric(feature_3)
   )
 
-# 2. Compute mean for each class
-# na.rm = TRUE tells R to ignore NA values when calculating the mean, so missing data won't affect the result.
+# Compute mean for 'ad' class
 mean_ad <- df %>%
   filter(class == "ad.") %>%
   summarise(
@@ -78,6 +74,7 @@ mean_ad <- df %>%
     mean_f3 = mean(feature_3, na.rm = TRUE)
   )
 
+# Compute mean for 'nonad' class
 mean_nonad <- df %>%
   filter(class == "nonad.") %>%
   summarise(
@@ -86,21 +83,22 @@ mean_nonad <- df %>%
     mean_f3 = mean(feature_3, na.rm = TRUE)
   )
 
+# Print the calculated means (looks like required output)
 cat("Mean (ad.):", round(mean_ad$mean_f1, 3), round(mean_ad$mean_f2, 3), round(mean_ad$mean_f3, 3), "\n")
 cat("Mean (nonad.):", round(mean_nonad$mean_f1, 3), round(mean_nonad$mean_f2, 3), round(mean_nonad$mean_f3, 3), "\n")
 
-# 3. Define conditional imputation function
+# Define the imputation function
 conditional_impute <- function(col, cls, mean_ad, mean_nonad) {
   ifelse(
-    is.na(col) & cls == "ad.", mean_ad,     # If value is NA and class is "ad.", replace with ad mean
+    is.na(col) & cls == "ad.", mean_ad,
     ifelse(
-      is.na(col) & cls == "nonad.", mean_nonad,  # If value is NA and class is "nonad.", replace with nonad mean
-      col                                        # Otherwise, keep the original value
+      is.na(col) & cls == "nonad.", mean_nonad,
+      col
     )
   )
 }
 
-# 4. Apply imputation
+# Apply the imputation function to fill NAs
 df_final <- df %>%
   mutate(
     feature_1 = conditional_impute(feature_1, class, mean_ad$mean_f1, mean_nonad$mean_f1),
@@ -108,196 +106,202 @@ df_final <- df %>%
     feature_3 = conditional_impute(feature_3, class, mean_ad$mean_f3, mean_nonad$mean_f3)
   )
 
-# 5. Verify
-head(df_final[, c("feature_1", "feature_2", "feature_3", "class")], 15)
-cat("Total NAs left:", sum(is.na(df_final)), "\n")
-# ============================= END OF CONDITIONAL MEAN IMPUTATION ==============================
 
-# ============================= REMOVE CONSTANT COLUMNS =============================
-dim(df_final)
-# 1. Function to check if column has only one unique value (including NA)
-# The unique() function returns a vector containing only distinct values, 
-# removing any duplicates that appear in the column.
+# -------- 3c. Remove Constant Columns --------
+
+# Helper function to find columns with only one unique value
 is_constant_column <- function(column) {
-  unique_values <- unique(column)  
+  unique_values <- unique(column)
   return(length(unique_values) == 1)
 }
 
-# 2. Apply to all columns
+# Get names of all constant columns
 constant_cols <- names(df_final)[sapply(df_final, is_constant_column)]
 
-# Print result
-cat("Total constant columns:", length(constant_cols), "\n")
-
+# Remove the constant columns if any are found
 if (length(constant_cols) > 0) {
-  cat("Columns removed:\n")
+  cat("Removing", length(constant_cols), "constant columns:\n")
   print(constant_cols)
   
-  # Remove constant columns
   df_final <- df_final %>% select(-all_of(constant_cols))
   
-  # Assign names to the first 1558 columns as feature_1 ... feature_1558, and the last column as 'class'.
+  # Re-apply feature names
   colnames(df_final) <- c(paste0("feature_", 1:(ncol(df_final)-1)), "class")
-  cat("Temporary names have been assigned to the columns: feature_1 ... feature_", ncol(df_final)-1, " and class\n")
   
-  cat("Removed columns with no variance.\n")
 } else {
   cat("No constant columns detected.\n")
 }
 
-cat("Dataset size after removing constant columns:", dim(df_final), "\n")
 
-# ============================= END OF REMOVE CONSTANT COLUMNS =============================
-# ============================= REMOVE DUPLICATE ROWS =============================
-# 1. Find duplicated rows (excluding the first occurrence)
-duplicates <- df_final[duplicated(df_final), ]
+# -------- 3d. Remove Duplicate Rows --------
 
-# 2. Apply to all columns
-cat("Found", nrow(duplicates), "duplicate rows.\n")
-
-if (nrow(duplicates) > 0) {
-  cat("Sample duplicated rows (up to 10):\n")
-  duplicates[1:10, 1:6]
-}
-
-#3. Compare two specific samples
-row1 <- df_final["sample_14", ]
-row2 <- df_final["sample_24", ]
-
-# Identify differing features
-diff_features <- names(df_final)[row1 != row2]
-
-cat("Number of different features between sample_14 and sample_24:\n")
-print(diff_features)
-#Therefore sample_24 is removed 
-
-# 4. Remove duplicates (keep first))
+# Remove all duplicate rows, keeping the first unique one
 df_final <- df_final %>% distinct()
-cat("Removed duplicates, remaining size:", dim(df_final), "\n")
 
-# Recheck duplicates
-num_duplicates <- sum(duplicated(df_final))
-cat("Number of duplicated samples found:", num_duplicates, "\n")
+# Re-assign sequential row names after deletion
+rownames(df_final) <- paste0("sample_", 1:nrow(df_final))
+
+# ============================================================
+# --- Step 4: DESCRIPTIVE STATISTICS (TABLES)
+# ============================================================
+
+# --- 4a. Comparative Summary Statistics (The "Good" Table) ---
+cat("\n--- 4a. Comparative Summary Statistics by Class ---\n")
+
+# Rename columns for the report
+df_report <- df_final %>% 
+  rename(Height = feature_1, Width = feature_2, Ratio = feature_3)
+
+comparative_stats <- df_report %>%
+  group_by(class) %>%
+  summarise(
+    across(
+      c(Height, Width, Ratio),
+      list(
+        Min = ~min(., na.rm = TRUE),
+        Q1 = ~quantile(., 0.25, na.rm = TRUE),
+        Median = ~median(., na.rm = TRUE),
+        Mean = ~mean(., na.rm = TRUE),
+        Q3 = ~quantile(., 0.75, na.rm = TRUE),
+        Max = ~max(., na.rm = TRUE),
+        SD = ~sd(., na.rm = TRUE)
+      ),
+      .names = "{.col}_{.fn}"
+    )
+  )
+
+# Transpose the table to make it vertical and readable
+stats_tidy <- comparative_stats %>%
+  pivot_longer(
+    cols = -class, 
+    names_to = c("Feature", "Statistic"), 
+    names_sep = "_"
+  ) %>%
+  pivot_wider(
+    names_from = c(class, Statistic), 
+    values_from = value
+  )
+
+print(kable(stats_tidy, digits = 2, caption = "Table 4.1: Comparative Summary Statistics for Numeric Features"))
+
+# --- 4b. Frequency table of class variable ---
+cat("--- 4b. Frequency of Advertisement Classes ---\n")
+
+total_count <- nrow(df_final)
+freq_table <- df_final %>%
+  group_by(class) %>%
+  summarise(Count = n()) %>%
+  mutate(Percentage = round(Count / total_count * 100, 2))
+
+print(kable(freq_table, caption = "Table 4.2: Frequency Distribution of Target Variable 'class'"))
+
+# ============================================================
+# --- Step 4.1: VISUALIZATIONS
+# ============================================================
+
+# ------------------------------------------------------------
+# 1. Bar Chart - Distribution of 'class'
+# ------------------------------------------------------------
+
+ggplot(df_final, aes(x = class, fill = class)) +
+  geom_bar() +
+  geom_text(stat='count', aes(label=after_stat(count)), vjust=-0.5) +
+  labs(title = "Distribution of Ads vs. Non-Ads",
+       x = "Class",
+       y = "Count") +
+  theme_minimal()
+ggsave("bar_chart_class.png")
 
 
-if (num_duplicates > 0) {
-  df_final <- df_final %>% distinct()   
-  cat("Removed duplicated rows. Final dataset size:", dim(df_final), "\n")
-} else {
-  cat("No duplicated rows found.\n")
+# ------------------------------------------------------------
+# 2. Box Plot - Compare numeric features
+# ------------------------------------------------------------
+
+feature_names <- c("Height", "Width", "Ratio")
+
+for (f in feature_names) {
+  
+  p_box <- ggplot(df_report, aes(x = class, y = .data[[f]], fill = class)) +
+    geom_boxplot() +
+    labs(title = paste("Comparison of", f, "between Ad and Non-Ad"),
+         x = "Class",
+         y = f) +
+    theme_minimal()
+  
+  print(p_box)
+  ggsave(paste0("boxplot_", tolower(f), ".png"))
 }
 
-#Check is sample_24 is removed or not
-df_final[20:25, 1:6]
+# ------------------------------------------------------------
+# 3. Density plot
+# ------------------------------------------------------------
+for (f in feature_names) {
+  p_density <- ggplot(df_report, aes(x = .data[[f]], fill = class)) +
+    geom_density(alpha = 0.5) +
+    labs(title = paste("Density Plot of", f, "by Class"),
+         x = f,
+         y = "Density") +
+    theme_minimal()
+  
+  print(p_density)
+  ggsave(paste0("density_", tolower(f), ".png"))
+}
+
+# ------------------------------------------------------------
+# 4. Scatter Plot
+# ------------------------------------------------------------
+
+ggplot(df_final, aes(x = feature_1, y = feature_2, color = class)) +
+  geom_point(alpha = 0.2) + # Use alpha to see overlapping points
+  labs(title = "Scatter Plot: Height vs. Width",
+       x = "Height (feature_1)",
+       y = "Width (feature_2)") +
+  theme_minimal()
+ggsave("scatter_plot.png")
 
 
+# ------------------------------------------------------------
+# 5. Correlation Matrix & Heatmap
+# ------------------------------------------------------------
 
-# 5. Reassign names sequentially
-# Assign names to the rows.
-rownames(df_final) <- paste0("sample_", 1:nrow(df_final))
-cat("Names have been assigned to the rows: sample_1 ... sample_", nrow(df_final), "\n")
+# Select only the 3 numeric columns for calculation
+numeric_features <- df_final %>%
+  select(feature_1, feature_2, feature_3)
 
-# Check result
-df_final[1:15, 1:6]
-df_final[20:25, 1:6]
+# Calculate the correlation matrix
+cor_matrix <- cor(numeric_features, use = "complete.obs")
 
+# Print the matrix (required output)
+cat("===== Correlation Matrix Table =====\n")
+print(round(cor_matrix, 3))
 
-# =============================END OF REMOVE DUPLICATE ROWS =============================
-
-# ============================= SPLIT INTO TWO DATAFRAMES =============================
-
-# 1. Split samples with NA in feature_4 into a separate dataframe
-df_f4_missing <- df_final[is.na(df_final$feature_4), ]
-cat("Successfully separated", nrow(df_f4_missing), "samples with NA in feature_4.\n")
-
-# 2. Keep the rest (non-NA feature_4)
-df_final <- df_final[!is.na(df_final$feature_4), ]
-cat("New df_final size (without NA in feature_4):", dim(df_f4_missing), "\n")
-
-# 3. Print missing samples (short preview)
-cat("Samples missing feature_4 (df_f4_missing):\n")
-df_f4_missing[1:nrow(df_f4_missing), 1:6]
-
-# 4. Count total NA remaining in main dataset
-cat("Total remaining NA values in df_final:", sum(is.na(df_final)), "\n")
+# Draw the heatmap
+png("correlation_heatmap.png") # Open a PNG device to save the plot
+corrplot(cor_matrix,
+  method = "number", # Show the numbers
+  type = "upper",     # Only show the upper half
+  title = "Correlation Matrix Heatmap",
+  mar=c(0,0,1,0)) # Adjust margins
+dev.off()
 
 
-
-# 5. Verify removal of missing samples (sample 117 and 199 are removed or not)
-df_final[115:120, 1:6]
-df_final[190:205, 1:6]
-
-# 6. Reassign names sequentially
-rownames(df_final) <- paste0("sample_", 1:nrow(df_final))
-cat("Reassigned row names: sample_1 ... sample_", nrow(df_final), "\n")
-# Check result
-df_final[115:120, 1:6]
-df_final[190:205, 1:6]
-
-# ============================= END OF SPLITTING PROCESS =============================
+# ============================================================
+# --- Step 5: XGBOOST
+# ============================================================
+cat("\n*********************** XGBOOST! ***************************\n")
 # Convert class values: "ad." -> 1, "nonad." -> 0
 df_final$class <- ifelse(df_final$class == "ad.", 1, 0)
 cat("Converted 'class' column: 'ad.' → 1, 'nonad.' → 0\n")
-
-# Final preview
-cat("Final dataset size:", dim(df_final), "\n")
-cat("df_f4_missing dataset size:", dim(df_f4_missing), "\n")
-
-df_f4_missing[1:nrow(df_f4_missing), 1:6]
-df_final[380:390, c("feature_1", "feature_2", "feature_3", "class")]
-
-# ============================== GPU-ACCELERATED BAYESIAN OPTIMIZATION ==============================
-
-# Install and load required libraries
-if(!require(rBayesianOptimization)) {
-  install.packages("rBayesianOptimization", dependencies = TRUE)
-  library(rBayesianOptimization)
-} else {
-  library(rBayesianOptimization)
-}
-
-if(!require(xgboost)) {
-  install.packages("xgboost")
-  library(xgboost)
-} else {
-  library(xgboost)
-}
-
-if(!require(caret)) {
-  install.packages("caret")
-  library(caret)
-} else {
-  library(caret)
-}
-
-if(!require(tidyverse)) {
-  install.packages("tidyverse")
-  library(tidyverse)
-} else {
-  library(tidyverse)
-}
-
-# ============================== 1. PREPARE DATA ==============================
-
-# Assuming df_final is already loaded from data_cleaning.r
-# Check dataset
-cat("Dataset dimensions:", dim(df_final), "\n")
-cat("Class distribution:\n")
-table(df_final$class)
 
 # Separate features and target
 X <- df_final %>% select(-class)
 y <- df_final$class
 
-# Convert to matrix format (required by xgboost)
+# Convert to matrix format
 X_matrix <- as.matrix(X)
-cat("Feature matrix shape:", dim(X_matrix), "\n")
 
-# ============================== 2. TRAIN-TEST SPLIT ==============================
-
-set.seed(42)  # For reproducibility
-
-# Create stratified split (70% train, 30% test)
+# Train-test split
+set.seed(42)
 train_index <- createDataPartition(y, p = 0.7, list = FALSE)
 
 X_train <- X_matrix[train_index, ]
@@ -305,32 +309,33 @@ X_test <- X_matrix[-train_index, ]
 y_train <- y[train_index]
 y_test <- y[-train_index]
 
-cat("\nTrain set size:", length(y_train), "\n")
-cat("Test set size:", length(y_test), "\n")
-cat("\nTrain class distribution:\n")
-print(table(y_train))
-cat("Test class distribution:\n")
-print(table(y_test))
-
-# ============================== 3. CREATE XGBOOST MATRICES ==============================
-
+# Create XGBoost matrix
 dtrain <- xgb.DMatrix(data = X_train, label = y_train)
 dtest <- xgb.DMatrix(data = X_test, label = y_test)
 
-# ============================== 4. BASELINE MODEL ==============================
-cat("\n====== Training Baseline XGBoost Model ======\n")
+cat("\nTrain set size:", length(y_train), "\n")
+cat("Test set size:", length(y_test), "\n\n")
 
-# Set seed for reproducibility
+# ============================== 2. DEFINE OBJECTIVE FUNCTION (GPU-OPTIMIZED) ==============================
+
+# This function will be optimized by Bayesian Optimization
+# IMPORTANT: Must return a named LIST with "Score" and "Pred" components
+# - Score: the metric to MAXIMIZE (CV AUC in our case)
+# - Pred: validation predictions (can be 0 as placeholder if not needed)
+
 xgb_cv_bayes <- function(max_depth, eta, subsample, colsample_bytree, 
                          lambda, alpha, gamma, min_child_weight) {
-  max_depth <- as.integer(round(max_depth))
-  min_child_weight <- as.integer(round(min_child_weight))
-
-  # Basic parameters with regularization
-  params_baseline <- list(
-    booster = "gbtree",
+  
+  # Convert continuous parameters to integers where needed
+  # rBayesianOptimization handles integer bounds with "L" suffix automatically
+  max_depth <- round(max_depth)
+  min_child_weight <- round(min_child_weight)
+  
+  # Set parameters with GPU optimization
+  params <- list(
     objective = "binary:logistic",
     eval_metric = "auc",
+    booster = "gbtree",
     max_depth = max_depth,
     eta = eta,
     subsample = subsample,
@@ -340,56 +345,33 @@ xgb_cv_bayes <- function(max_depth, eta, subsample, colsample_bytree,
     gamma = gamma,
     min_child_weight = min_child_weight
   )
-
-  # Train model with cross-validation
-  xgb_baseline <- xgb.cv(
-    params = params_baseline,
+  
+  # Perform 5-fold cross-validation
+  cv_model <- xgb.cv(
+    params = params,
     data = dtrain,
     nrounds = 200,
     nfold = 5,
     stratified = TRUE,
-    watchlist = list(train = dtrain, test = dtest),
-    early_stopping_rounds = 36,
-    verbose = 0
+    early_stopping_rounds = 20,
+    verbose = 1
   )
-
+  
   # Get best test AUC
-  best_iter <- xgb_baseline$best_iteration
-  test_auc <- xgb_baseline$evaluation_log$test_auc_mean[best_iter]
-
+  best_iter <- cv_model$best_iteration
+  test_auc <- cv_model$evaluation_log$test_auc_mean[best_iter]
+  
   # MUST return named list with "Score" and "Pred"
   return(list(
     Score = test_auc,    # Metric to maximize
     Pred = 0             # Placeholder (not needed for hyperparameter tuning)
   ))
 }
+# ============================== 3. DEFINE PARAMETER BOUNDS ==============================
 
-
-# # ============================== 5. PREDICTIONS & EVALUATION ==============================
-#
-# # Make predictions
-# y_pred_proba <- predict(xgb_baseline, dtest)
-# y_pred_class <- ifelse(y_pred_proba > 0.5, 1, 0)
-#
-# # Confusion Matrix
-# cm <- confusionMatrix(factor(y_pred_class), factor(y_test), positive = "1")
-# cat("\n====== Baseline Model Performance ======\n")
-# print(cm)
-#
-# # ROC-AUC
-# roc_obj <- roc(y_test, y_pred_proba)
-# cat("\nROC-AUC Score:", auc(roc_obj), "\n")
-#
-# # Plot ROC Curve
-# plot(roc_obj, main = "ROC Curve - Baseline XGBoost", 
-#      col = "blue", lwd = 2)
-# abline(a = 0, b = 1, lty = 2, col = "red")
-# legend("bottomright", 
-#        legend = paste("AUC =", round(auc(roc_obj), 4)),
-#        col = "blue", lwd = 2)
-#
-# ============================== 7. HYPERPARAMETER TUNING WITH K-FOLD CV ==============================
-param_bayes <- list(
+# Define search space for each hyperparameter
+# Use "L" suffix for INTEGER parameters (as per rBayesianOptimization docs)
+bounds <- list(
   max_depth = c(3L, 12L),              # Tree depth (integer)
   eta = c(0.01, 0.3),                  # Learning rate
   subsample = c(0.5, 1.0),             # Row sampling
@@ -399,44 +381,95 @@ param_bayes <- list(
   gamma = c(0, 1),                     # Min loss reduction
   min_child_weight = c(1L, 10L)        # Min instance weight (integer)
 )
-# param_grid <- expand.grid(
-#   max_depth = c(1, 3, 6, 10),
-#   eta = c(0.01, 0.1, 0.3),
-#   subsample = c(0.7, 0.8, 0.9),
-#   colsample_bytree = c(0.7, 0.8, 0.9),
-#   lambda = c(0, 1, 10),           # L2 regularization
-#   alpha = c(0, 0.5, 1),            # L1 regularization
-#   gamma = c(0, 0.1, 0.5),          # Min loss reduction
-#   min_child_weight = c(1, 3, 5)    # Min instance weight
-# )
+
+# ============================== 4. RUN BAYESIAN OPTIMIZATION ==============================
 
 cat("====== Starting Bayesian Optimization ======\n")
+
 set.seed(42)
 start_time <- Sys.time()
-bayes_opt <- BayesianOptimization(
-  FUN = xgb_cv_bayes,
-  bounds = param_bayes,
-  init_points = 5,
-  n_iter = 5,
-  acq = "ucb",
-  kappa = 2.576,
+
+# Run Bayesian Optimization
+# Parameters match the documentation exactly
+bayes_opt_results <- BayesianOptimization(
+  FUN = xgb_cv_bayes,      
+  bounds = bounds,           
+  init_points = 5,           
+  n_iter = 10,                
+  acq = "ucb",                
+  kappa = 2.576,             
   verbose = TRUE
 )
 
-total_time <- as.numeric(difftime(Sys.time(), start_time, units = "mins"))
-
 cat("\n\n====== Bayesian Optimization Complete! ======\n")
-cat("Total time:", round(total_time, 1), "minutes\n")
 
-cat("Total evaluations:", nrow(bayes_opt$History), "\n\n")
 # ============================== 5. ANALYZE RESULTS ==============================
-cat("====== Best Parameters Found ======\n")
-best_params <- bayes_opt$Best_Par
-print(best_params)
+# Convert to normal dataframe (avoids data.table issues)
+best_params <- bayes_opt_results$Best_Par
 
-cat("\nBest Cross-Validation AUC:", bayes_opt$Best_Value, "\n\n")
+history <- bayes_opt_results$History
+history_df <- as.data.frame(history)
 
-#============================== 7. TRAIN FINAL MODEL ==============================
+history$iteration <- 1:nrow(history)
+# Round all numeric columns to 4dp
+num_cols <- sapply(history_df, is.numeric)
+history_df[num_cols] <- round(history_df[num_cols], 4)
+
+# Save
+write.csv(history_df, "bayesian_optimization_results.csv", row.names = FALSE)
+
+cat("\nAll results saved to 'bayesian_optimization_results.csv'\n")
+
+
+# ============================== 6. VISUALIZATIONS ==============================
+png("bayes_opt_visualization.png", width = 2000, height = 2000, res = 200)
+
+# Plot 1: Optimization Progress
+par(mfrow = c(2, 2))
+
+plot(history$iteration, history$Value,
+     type = "b", pch = 19, col = "blue",
+     xlab = "Iteration", ylab = "CV AUC Score",
+     main = "Bayesian Optimization Progress")
+abline(h = bayes_opt_results$Best_Value, col = "red", lty = 2)
+points(which.max(history$Value), max(history$Value), 
+       pch = 19, col = "red", cex = 2)
+legend("bottomright", 
+       legend = c("Evaluations", "Best Score"),
+       col = c("blue", "red"), pch = 19)
+
+# Plot 2: Cumulative Best Score
+cummax_score <- cummax(history$Value)
+plot(history$iteration, cummax_score,
+     type = "l", lwd = 2, col = "darkgreen",
+     xlab = "Iteration", ylab = "Best Score So Far",
+     main = "Cumulative Best Score")
+grid()
+
+# Plot 3: Parameter importance (correlation with AUC)
+param_names <- names(best_params)
+correlations <- sapply(param_names, function(p) {
+  cor(history[[p]], history$Value)
+})
+barplot(sort(abs(correlations), decreasing = TRUE),
+        las = 2, col = "steelblue",
+        main = "Parameter Importance\n(Absolute Correlation with AUC)",
+        ylab = "Abs. Correlation")
+
+# Plot 4: Exploration vs Exploitation
+colors <- ifelse(1:nrow(history) <= 20, "orange", "purple")
+plot(history$iteration, history$Value,
+     pch = 19, col = colors,
+     xlab = "Iteration", ylab = "CV AUC Score",
+     main = "Random Exploration vs Bayesian Optimization")
+legend("bottomright",
+       legend = c("Random Exploration (init_points)", "Bayesian Optimization"),
+       col = c("orange", "purple"), pch = 19)
+
+par(mfrow = c(1, 1))
+dev.off()
+
+# ============================== 7. TRAIN FINAL MODEL ==============================
 
 cat("\n====== Training Final Model with Best Parameters ======\n")
 
@@ -444,6 +477,7 @@ cat("\n====== Training Final Model with Best Parameters ======\n")
 params_final <- list(
   objective = "binary:logistic",
   eval_metric = "auc",
+  booster = "gbtree",
   max_depth = as.integer(best_params["max_depth"]),
   eta = best_params["eta"],
   subsample = best_params["subsample"],
@@ -451,8 +485,7 @@ params_final <- list(
   lambda = best_params["lambda"],
   alpha = best_params["alpha"],
   gamma = best_params["gamma"],
-  min_child_weight = as.integer(best_params["min_child_weight"]),
-  booster = "gbtree"
+  min_child_weight = as.integer(best_params["min_child_weight"])
 )
 
 cat("Final parameters:\n")
@@ -464,7 +497,7 @@ set.seed(42)
 cv_final <- xgb.cv(
   params = params_final,
   data = dtrain,
-  nrounds = 300,
+  nrounds = 200,
   nfold = 5,
   stratified = TRUE,
   early_stopping_rounds = 30,
@@ -489,45 +522,70 @@ xgb_final <- xgb.train(
 y_pred_proba <- predict(xgb_final, dtest)
 y_pred_class <- ifelse(y_pred_proba > 0.5, 1, 0)
 
-# Load pROC for AUC
-library(pROC)
-
-# Confusion Matrix
-cm <- confusionMatrix(factor(y_pred_class), factor(y_test), positive = "1")
-cat("\n====== Final Model Performance on Test Set ======\n")
-print(cm)
-
 # ROC-AUC
 roc_obj <- roc(y_test, y_pred_proba)
 test_auc <- auc(roc_obj)
 cat("\nTest Set ROC-AUC:", test_auc, "\n")
 
+png("roc_curve.png", width = 1200, height = 1200, res = 200)
+
 # Plot ROC Curve
-plot(roc_obj, main = "ROC Curve - Bayesian Optimized XGBoost", 
+plot(roc_obj, main = "ROC Curve", 
      col = "blue", lwd = 2)
 abline(a = 0, b = 1, lty = 2, col = "red")
 legend("bottomright", 
        legend = paste("AUC =", round(test_auc, 4)),
        col = "blue", lwd = 2)
+
+dev.off()
+# ============================== 9. FEATURE IMPORTANCE ==============================
+importance_matrix <- xgb.importance(
+  feature_names = colnames(X_matrix),
+  model = xgb_final
+)
+# Get top 10
+top10 <- head(importance_matrix, 10)
+
+# Convert to data.frame to avoid data.table indexing issues
+top10_df <- as.data.frame(top10)
+
+# Round numeric columns to 4dp
+num_cols <- sapply(top10_df, is.numeric)
+top10_df[num_cols] <- round(top10_df[num_cols], 4)
+
+# Save to CSV
+write.csv(top10_df, "feature_importance.csv", row.names = FALSE)
+
+predictions_df <- data.frame(
+  actual           = y_test,
+  predicted_proba  = round(y_pred_proba, 4),
+  predicted_class  = y_pred_class
+)
+
+write.csv(predictions_df, "predictions_bayesian.csv", row.names = FALSE)
+
 # ============================== 11. FINAL SUMMARY ==============================
+# Confusion Matrix
+cm <- confusionMatrix(factor(y_pred_class), factor(y_test), positive = "1")
+cat("\n================= Final Model Performance =================\n")
+print(cm)
+cat("\n****************** END XGBOOST! ***************************\n")
+# =============================END OF XGBOOST =============================
+output_folder <- "results"
+if(!dir.exists(output_folder)) {
+  dir.create(output_folder)
+}
 
-cat("\n====== BAYESIAN OPTIMIZATION SUMMARY ======\n")
-cat("Total evaluations:", nrow(history), "\n")
-cat("Best CV AUC:", round(bayes_opt$Best_Value, 4), "\n")
-cat("Test Set AUC:", round(test_auc, 4), "\n")
-cat("Optimization time:", round(total_time, 1), "minutes\n")
-cat("\nFinal Model Metrics:\n")
-cat("Accuracy:", round(cm$overall['Accuracy'], 4), "\n")
-cat("Sensitivity (Recall):", round(cm$byClass['Sensitivity'], 4), "\n")
-cat("Specificity:", round(cm$byClass['Specificity'], 4), "\n")
-cat("Precision:", round(cm$byClass['Precision'], 4), "\n")
-cat("F1-Score:", round(cm$byClass['F1'], 4), "\n")
+# Move all CSV files
+csv_files <- list.files(pattern = "\\.csv$")
+for (f in csv_files) {
+  file.rename(f, file.path(output_folder, f))
+}
 
-cat("\n====== Comparison: Random Search vs Bayesian Optimization ======\n")
-cat("Random Search: Would need ~", round(nrow(history) * 1.5), 
-    " iterations to match this performance\n")
-cat("Bayesian Opt: Found optimal params in", nrow(history), "iterations\n")
-cat("Efficiency gain: ~", round((nrow(history) * 1.5 / nrow(history) - 1) * 100), 
-    "% fewer evaluations needed!\n")
+# Move all PNG files
+png_files <- list.files(pattern = "\\.png$")
+for (f in png_files) {
+  file.rename(f, file.path(output_folder, f))
+}
 
-cat("\n====== Bayesian Optimization Complete! ======\n")
+cat("\nAll CSV and PNG files moved to folder:", output_folder, "\n")
